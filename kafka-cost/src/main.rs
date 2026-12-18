@@ -221,6 +221,21 @@ async fn get_rows_in_bigquery_table(
     Ok(rows)
 }
 
+/// Splits invoice lines into those with complete billing tags and those
+/// without. Untagged services can't be attributed to a team, and are skipped
+/// with a warning rather than failing the whole run: some Aiven projects are
+/// created by hand outside our control, and one missing tag shouldn't block
+/// cost data for everyone else.
+fn split_untagged(
+    lines: Vec<AivenApiInvoiceLine>,
+) -> (Vec<AivenApiInvoiceLine>, Vec<AivenApiInvoiceLine>) {
+    lines.into_iter().partition(|k| {
+        k.tags
+            .as_ref()
+            .is_some_and(|t| !t.tenant.is_empty() && !t.environment.is_empty())
+    })
+}
+
 async fn extract(
     aiven_client: &reqwest::Client,
     cfg: &Cfg,
@@ -246,27 +261,26 @@ async fn extract(
         kafka_invoice_lines.retain(|l| l.project_name == *filter);
     }
 
+    let (kafka_invoice_lines, untagged) = split_untagged(kafka_invoice_lines);
+    if !untagged.is_empty() {
+        let mut skipped: Vec<String> = untagged
+            .iter()
+            .map(|k| format!("{}/{}", k.project_name, k.service_name))
+            .collect();
+        skipped.sort();
+        skipped.dedup();
+        warn!(
+            "Skipping Kafka service(s) missing billing tags (billing:tenant, billing:environment): {} — their costs will not be attributed to any team",
+            skipped.join(", ")
+        );
+    }
+
     let kafka_tiered_storage_cost_invoice_lines: Vec<_> = kafka_invoice_lines
         .iter()
         .filter(|&i| i.cost_type == KafkaInvoiceLineCostType::TieredStorage)
         .cloned()
         .collect();
 
-    let missing_tags: Vec<String> = kafka_invoice_lines
-        .iter()
-        .filter(|k| {
-            k.tags
-                .as_ref()
-                .is_none_or(|t| t.tenant.is_empty() || t.environment.is_empty())
-        })
-        .map(|k| format!("{}/{}", k.project_name, k.service_name))
-        .collect();
-    if !missing_tags.is_empty() {
-        bail!(
-            "Missing billing tags (billing:tenant, billing:environment) for service(s): {} — set them in the Aiven console and rerun",
-            missing_tags.join(", ")
-        );
-    }
     if !kafka_tiered_storage_cost_invoice_lines.iter().all(|k1| {
         kafka_invoice_lines
             .iter()
@@ -651,4 +665,42 @@ async fn create_table(cfg: &Cfg, client: &BigqueryTableClient) -> Result<Table> 
         .create(&table)
         .await
         .map_err(|e| anyhow!("Failed to create table: {}", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aiven::AivenApiInvoiceLineTags;
+
+    fn line(project: &str, service: &str, tags: Option<AivenApiInvoiceLineTags>) -> AivenApiInvoiceLine {
+        AivenApiInvoiceLine {
+            project_name: project.into(),
+            service_name: service.into(),
+            tags,
+            ..Default::default()
+        }
+    }
+
+    fn tagged(tenant: &str, environment: &str) -> Option<AivenApiInvoiceLineTags> {
+        Some(AivenApiInvoiceLineTags {
+            tenant: tenant.into(),
+            environment: environment.into(),
+        })
+    }
+
+    #[test]
+    fn split_untagged_keeps_only_fully_tagged_lines() {
+        let lines = vec![
+            line("nav", "kafka-ok", tagged("nav", "prod")),
+            line("dataplattform-prod", "my-kafka", None),
+            line("nav", "kafka-half", tagged("nav", "")),
+        ];
+
+        let (tagged, untagged) = split_untagged(lines);
+
+        let tagged_names: Vec<_> = tagged.iter().map(|k| k.service_name.as_str()).collect();
+        let untagged_names: Vec<_> = untagged.iter().map(|k| k.service_name.as_str()).collect();
+        assert_eq!(tagged_names, ["kafka-ok"]);
+        assert_eq!(untagged_names, ["my-kafka", "kafka-half"]);
+    }
 }
