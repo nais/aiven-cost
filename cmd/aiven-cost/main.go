@@ -115,6 +115,8 @@ func run(cfg *config.Config, logger *logrus.Logger) error {
 		}
 	}
 
+	logger.Info("aiven-cost completed successfully")
+
 	return nil
 }
 
