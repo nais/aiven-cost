@@ -133,7 +133,7 @@ pub struct AivenApiInvoiceLine {
     pub line_total_local: f64,
     #[serde(rename(deserialize = "begin_time"))]
     pub timestamp_begin: DateTime<Utc>,
-    pub tags: AivenApiInvoiceLineTags,
+    pub tags: Option<AivenApiInvoiceLineTags>,
 }
 
 impl AivenApiInvoiceLine {
@@ -176,11 +176,16 @@ impl AivenApiInvoiceLine {
             &self.service_name,
         )
         .await?;
+        let (tenant, environment) = self
+            .tags
+            .as_ref()
+            .map(|t| (t.tenant.as_str(), t.environment.as_str()))
+            .unwrap_or(("<missing>", "<missing>"));
         info!(
             "Found {} topics for {}'s '{}' environment kafka instance '{}'",
             self.kafka_instance.topics.len(),
-            self.tags.tenant,
-            self.tags.environment,
+            tenant,
+            environment,
             self.service_name
         );
         Ok(self)
@@ -244,5 +249,49 @@ impl AivenApiInvoiceLine {
         );
 
         Self::from_json_list(&kafka_invoice_lines)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn invoice_line_json(tags: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "service_id": "my-kafka",
+            "project_id": "dataplattform-prod",
+            "invoice_state": "estimate",
+            "total": "105.08",
+            "begin_time": "2026-12-01T00:00:00Z",
+            "tags": tags,
+            "description": "my-kafka: Kafka Startup-4 google-europe-west1",
+        })
+    }
+
+    #[test]
+    fn invoice_line_accepts_null_tags() {
+        let parsed = AivenApiInvoiceLine::from_json_obj(&invoice_line_json(serde_json::Value::Null))
+            .expect("line with null tags should parse");
+        assert!(parsed.tags.is_none());
+    }
+
+    #[test]
+    fn invoice_line_accepts_missing_tags() {
+        let mut line = invoice_line_json(serde_json::Value::Null);
+        line.as_object_mut().unwrap().remove("tags");
+        let parsed = AivenApiInvoiceLine::from_json_obj(&line).expect("line without tags should parse");
+        assert!(parsed.tags.is_none());
+    }
+
+    #[test]
+    fn invoice_line_parses_billing_tags() {
+        let line = invoice_line_json(serde_json::json!({
+            "billing:tenant": "dataplattform",
+            "billing:environment": "prod",
+        }));
+        let parsed = AivenApiInvoiceLine::from_json_obj(&line).expect("line with tags should parse");
+        let tags = parsed.tags.expect("tags should be present");
+        assert_eq!(tags.tenant, "dataplattform");
+        assert_eq!(tags.environment, "prod");
     }
 }

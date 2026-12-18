@@ -252,11 +252,20 @@ async fn extract(
         .cloned()
         .collect();
 
-    if !kafka_invoice_lines
+    let missing_tags: Vec<String> = kafka_invoice_lines
         .iter()
-        .all(|k| !k.tags.tenant.is_empty() && !k.tags.environment.is_empty())
-    {
-        bail!("Missing environment & tenant in AivenTags — check billing tags are set in Aiven");
+        .filter(|k| {
+            k.tags
+                .as_ref()
+                .is_none_or(|t| t.tenant.is_empty() || t.environment.is_empty())
+        })
+        .map(|k| format!("{}/{}", k.project_name, k.service_name))
+        .collect();
+    if !missing_tags.is_empty() {
+        bail!(
+            "Missing billing tags (billing:tenant, billing:environment) for service(s): {} — set them in the Aiven console and rerun",
+            missing_tags.join(", ")
+        );
     }
     if !kafka_tiered_storage_cost_invoice_lines.iter().all(|k1| {
         kafka_invoice_lines
@@ -368,9 +377,10 @@ fn transform(
     let mut tenant_envs: HashMap<TenantEnv, Vec<KafkaInstance>> = HashMap::new();
     for line in kafka_base_cost_lines {
         // Get existing TenantEnv's HashMap of kafka instances if it exists
+        let tags = line.tags.as_ref().expect("tags validated above");
         let tenant_key = TenantEnv {
-            tenant: line.tags.tenant.clone(),
-            environment: line.tags.environment.clone(),
+            tenant: tags.tenant.clone(),
+            environment: tags.environment.clone(),
             project_name: line.project_name.clone(),
         };
 
