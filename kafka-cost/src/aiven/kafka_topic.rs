@@ -145,6 +145,10 @@ impl AivenApiKafkaTopic {
             warn!("Kafka service '{kafka_name}' in project '{project_name}' not found (deleted?), skipping");
             return Ok(vec![]);
         }
+        if response.status() == reqwest::StatusCode::FORBIDDEN {
+            warn!("API token has no access to kafka service '{kafka_name}' in project '{project_name}' (project managed outside nais?), skipping");
+            return Ok(vec![]);
+        }
         if !response.status().is_success() {
             bail!("Unexpected status {} from GET {url}", response.status());
         }
