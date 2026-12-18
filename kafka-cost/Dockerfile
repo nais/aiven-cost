@@ -31,7 +31,10 @@ RUN \
 
 FROM gcr.io/distroless/static-debian12:nonroot
 WORKDIR /app
+
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=builder /build/target/final/release/kafka-cost /app/kafka-cost
+
 EXPOSE 8999
 ENV RUST_LOG="kafka-cost=info,kube=warn"
 ENTRYPOINT ["/app/kafka-cost"]
